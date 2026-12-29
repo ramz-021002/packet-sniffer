@@ -1,4 +1,4 @@
-import type { CommunicationGraph } from './pcapGraph'
+import type { CommunicationGraph, PacketRecord } from './pcapGraph'
 import { isPrivateOrReservedIp } from './geo'
 
 export type FlagSeverity = 'high' | 'medium' | 'low'
@@ -76,6 +76,22 @@ const PORT_SCAN_THRESHOLD = 15   // unique dst ports to one host
 const HOST_SWEEP_THRESHOLD = 10  // unique dst hosts on one port
 const EXFIL_BYTES_MIN = 5 * 1024 * 1024  // 5 MB
 const EXFIL_RATIO = 8
+
+/**
+ * Returns a function that says whether a packet answers one seen earlier in the
+ * opposite direction. Call it once per packet, in capture order. Without this
+ * check, a server answering many client ports looks like a port scanner.
+ */
+function createReplyDetector(): (pkt: PacketRecord) => boolean {
+  const started = new Set<string>()
+  return (pkt) => {
+    if (started.has(`${pkt.protocol} ${pkt.dst}:${pkt.dstPort}>${pkt.src}:${pkt.srcPort}`)) {
+      return true
+    }
+    started.add(`${pkt.protocol} ${pkt.src}:${pkt.srcPort}>${pkt.dst}:${pkt.dstPort}`)
+    return false
+  }
+}
 
 export function computeFlags(graph: CommunicationGraph): FlagResult {
   const packetFlags = new Map<number, Flag[]>()
@@ -162,8 +178,10 @@ export function computeFlags(graph: CommunicationGraph): FlagResult {
   // src → dstPort → Set<dstIp>  (host sweep: one port, many hosts)
   const srcPortHosts = new Map<string, Map<number, Set<string>>>()
 
+  const isReply = createReplyDetector()
+
   for (const pkt of graph.packets) {
-    if (pkt.dstPort == null) continue
+    if (pkt.dstPort == null || isReply(pkt)) continue
 
     // Port scan tracking
     const byDst = srcDstPorts.get(pkt.src) ?? new Map<string, Set<number>>()
@@ -204,7 +222,7 @@ export function computeFlags(graph: CommunicationGraph): FlagResult {
 
   // ── Per-node rules ────────────────────────────────────────────────────────
   for (const node of graph.nodes) {
-    if (isPrivateOrReservedIp(node.ip)) continue  // exfil only relevant for internal hosts
+    if (!isPrivateOrReservedIp(node.ip)) continue  // exfil only relevant for internal hosts
 
     if (
       node.outgoingBytes >= EXFIL_BYTES_MIN &&
