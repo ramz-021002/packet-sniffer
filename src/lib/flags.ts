@@ -204,7 +204,7 @@ export function computeFlags(graph: CommunicationGraph): FlagResult {
 
   // ── Per-node rules ────────────────────────────────────────────────────────
   for (const node of graph.nodes) {
-    if (isPrivateOrReservedIp(node.ip)) continue  // exfil only relevant for internal hosts
+    if (!isPrivateOrReservedIp(node.ip)) continue  // exfil only relevant for internal hosts
 
     if (
       node.outgoingBytes >= EXFIL_BYTES_MIN &&
